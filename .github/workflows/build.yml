@@ -25,6 +25,7 @@ jobs:
           curl -fsSL -o clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-qpr1-release/clang-r416183b.tar.gz"
           mkdir -p "$HOME/clang" && tar -xzf clang.tar.gz -C "$HOME/clang"
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          echo 'CC=clang --target=aarch64-linux-gnu' >> "$GITHUB_ENV"
 
       - name: Config (stock IKCONFIG + zswap fragment)
         run: |
