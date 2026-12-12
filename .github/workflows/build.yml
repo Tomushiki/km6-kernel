@@ -85,21 +85,24 @@ jobs:
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
           echo 'CC=clang --target=aarch64-linux-gnu' >> "$GITHUB_ENV"
 
-      - name: Config (stock IKCONFIG only; zswap fragment intentionally skipped for control)
+      - name: Config (stock IKCONFIG + zswap fragment)
         run: |
           mkdir -p out
           ( cd out && ../common/scripts/kconfig/merge_config.sh -m \
-              ../config/km6_stock.config )
+              ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config )
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
-          grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)' out/.config || true
-          ! grep -Eq '^CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)=' out/.config
+          grep -Eq '^CONFIG_FRONTSWAP=y$' out/.config
+          grep -Eq '^CONFIG_ZSWAP=y$' out/.config
+          grep -Eq '^CONFIG_ZBUD=y$' out/.config
+          grep -Eq '^CONFIG_ZSWAP_DEFAULT_ON=y$' out/.config
+          ! grep -Eq '^CONFIG_ZSMALLOC=' out/.config
 
-      - name: Upload resolved control config
+      - name: Upload resolved zswap config
         uses: actions/upload-artifact@v4
         with:
-          name: km6-control-resolved-config
+          name: km6-zswap-resolved-config
           path: out/.config
 
       - name: Build Image.gz
