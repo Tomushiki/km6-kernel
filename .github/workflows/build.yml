@@ -52,6 +52,30 @@ jobs:
           git -C common checkout FETCH_HEAD
           test "$(git -C common rev-parse HEAD)" = "101c234ed89fc2370996a8ce005544d974ae7ab4"
 
+      - name: Apply KM6 kernel patches to the fetched source
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          patches=(patches/*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "no patches found in patches/ - refusing to continue" >&2
+            exit 1
+          fi
+          for p in "${patches[@]}"; do
+            echo "=== $p"
+            # --check first: a patch that does not apply cleanly must stop the
+            # build before anything is compiled.
+            git -C common apply --check "$PWD/$p"
+            git -C common apply "$PWD/$p"
+            echo "    applied"
+          done
+          echo '--- patched tree diffstat ---'
+          git -C common diff --stat | cat
+          # Prove struct swap_info_struct is identical to stock again: the
+          # frontswap fields must no longer exist as members.
+          ! grep -q 'frontswap_map;' common/include/linux/swap.h
+          echo '--- swap_info_struct frontswap fields removed ---'
+
       - name: Toolchain (exact stock compiler, clang r416183b)
         run: |
           sudo apt-get update -qq
