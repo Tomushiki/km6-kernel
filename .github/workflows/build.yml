@@ -61,15 +61,16 @@ jobs:
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
           echo 'CC=clang --target=aarch64-linux-gnu' >> "$GITHUB_ENV"
 
-      - name: Config (stock IKCONFIG + zswap fragment)
+      - name: Config (stock IKCONFIG only; zswap fragment intentionally skipped for control)
         run: |
           mkdir -p out
           ( cd out && ../common/scripts/kconfig/merge_config.sh -m \
-              ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config )
+              ../config/km6_stock.config )
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
-          grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)=' out/.config
+          grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)' out/.config || true
+          ! grep -Eq '^CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)=' out/.config
 
       - name: Build Image.gz
         run: |
@@ -96,15 +97,18 @@ jobs:
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j4 Image.gz \
               2>&1 | tee -a dist/build.log
 
+      - name: Save vmlinux.symvers for control comparison
+        if: always()
+        run: |
+          if [ -f out/vmlinux.symvers ]; then cp out/vmlinux.symvers dist/; fi
+
       - name: CRC gate - stock vendor modules must still load
         run: python3 scripts/check-crcs.py out/vmlinux.symvers
 
       - name: Collect
         run: |
           mkdir -p dist
-          cp out/arch/arm64/boot/Image.gz dist/
-          cp out/.config dist/km6_stock_zswap.config
-          sha256sum stock/*.img > dist/STOCK_IMAGE_SHA256 2>/dev/null || true
+          cp out/.config dist/km6_stock_control.config
           (cd dist && sha256sum * > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
