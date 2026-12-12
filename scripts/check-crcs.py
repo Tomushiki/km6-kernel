@@ -8,14 +8,18 @@ the stock .ko files (config/stock-module-crcs.tsv):
     OR be exported by another stock vendor module
     (config/stock-vendor-exports.txt) - otherwise the .ko cannot load;
   * where it exists, the CRC must be identical - otherwise modversions
-    rejects the module ("disagrees about version of symbol X").
+    rejects the module ("disagrees about version of symbol X");
+  * symbols listed in config/stock-unresolvable-symbols.txt are reported as
+    KNOWN-ABSENT instead of MISSING, but only when they are truly absent - a
+    CRC mismatch still fails, and every other symbol must still resolve.
 
 Any failure exits 1 so the CI job stops before an image is published.
 
 Usage:
   python3 scripts/check-crcs.py out/Module.symvers \
       [--crcs config/stock-module-crcs.tsv] \
-      [--exports config/stock-vendor-exports.txt]
+      [--exports config/stock-vendor-exports.txt] \
+      [--known-absent config/stock-unresolvable-symbols.txt]
 """
 import os
 import sys
@@ -40,6 +44,21 @@ def load_names(path):
         return set()
     with open(path) as f:
         return {l.strip() for l in f if l.strip() and not l.startswith("#")}
+
+
+def load_known_absent(path):
+    """Symbol -> evidence for imports that can never resolve on this device."""
+    known = {}
+    if not os.path.exists(path):
+        return known
+    with open(path) as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip() or line.startswith("#"):
+                continue
+            sym, _, reason = line.partition("\t")
+            known[sym.strip()] = reason.strip()
+    return known
 
 
 def load_symvers(path):
@@ -71,10 +90,13 @@ def main(argv):
         return argv[argv.index(name) + 1] if name in argv else default
     crcs = load_crcs(opt("--crcs", "config/stock-module-crcs.tsv"))
     exports = load_names(opt("--exports", "config/stock-vendor-exports.txt"))
+    known_absent = load_known_absent(
+        opt("--known-absent", "config/stock-unresolvable-symbols.txt"))
     built = load_symvers(symvers)
 
-    ok = ok_vendor = mismatched = missing = 0
+    ok = ok_vendor = mismatched = missing = absent = 0
     problems = []
+    absent_syms = []
     for sym in sorted(crcs):
         want = crcs[sym]
         if sym in built:
@@ -87,6 +109,9 @@ def main(argv):
                     f" != built 0x{built[sym]:08x}")
         elif sym in exports:
             ok_vendor += 1
+        elif sym in known_absent:
+            absent += 1
+            absent_syms.append(sym)
         else:
             missing += 1
             problems.append(f"MISS {sym}: stock modules import it, build does not export it")
@@ -96,6 +121,9 @@ def main(argv):
     print(f"  provided by vendor  : {ok_vendor} (other .ko exports it)")
     print(f"  CRC MISMATCH        : {mismatched}")
     print(f"  MISSING from build  : {missing}")
+    print(f"  KNOWN-ABSENT        : {absent} (documented, no exporter exists)")
+    for sym in absent_syms:
+        print(f"    {sym}: {known_absent[sym]}")
     for p in problems[:40]:
         print("  " + p)
     if len(problems) > 40:

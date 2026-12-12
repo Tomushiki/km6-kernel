@@ -1,0 +1,9 @@
+# Symbols imported by a stock vendor .ko that no stock kernel or stock module
+# exports, so they can never resolve on this device.
+#
+# check-crcs.py treats exactly these symbols as KNOWN-ABSENT when (and only
+# when) the build does not export them.  A CRC mismatch still fails, and any
+# other missing or mismatched symbol still fails.
+#
+# Format: <symbol><TAB><evidence>
+mtk_drm_gateic_set_backlight	weak import in leds-mtk-disp.ko (WEAK UND, so the module loads with it unresolved); no exporter in the running kernel kallsyms, lsmod, vendor_boot ramdisk, vendor_dlkm modules or anywhere on / (find / printed only DONE)
