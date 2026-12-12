@@ -1,0 +1,21 @@
+# Downloaded trees -- fetched by scripts/sync.sh, never published
+/common/
+/reference/
+/external/
+
+# Build output and images
+/out/
+*.img
+*.dtb
+*.dtbo
+*.ko
+*.gz
+
+# Toolchains, keys, personal material
+*.jks
+*.keystore
+*.apk
+*.zip
+
+# Editor noise
+*.swp

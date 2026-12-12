@@ -1,0 +1,57 @@
+name: km6-gki
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch kernel source at the exact stock commit (5.10.246)
+        run: |
+          git init common
+          git -C common remote add origin https://android.googlesource.com/kernel/common
+          git -C common fetch --depth 1 origin 101c234ed89fc2370996a8ce005544d974ae7ab4
+          git -C common checkout FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = "101c234ed89fc2370996a8ce005544d974ae7ab4"
+
+      - name: Toolchain (exact stock compiler, clang r416183b)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev python3
+          curl -fsSL -o clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12-qpr1-release/clang-r416183b.tar.gz"
+          mkdir -p "$HOME/clang" && tar -xzf clang.tar.gz -C "$HOME/clang"
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+
+      - name: Config (stock IKCONFIG + zswap fragment)
+        run: |
+          mkdir -p out
+          ( cd out && ../common/scripts/kconfig/merge_config.sh -m \
+              ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config )
+          make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
+          grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)=' out/.config
+
+      - name: Build Image.gz
+        run: |
+          make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image.gz
+
+      - name: CRC gate - stock vendor modules must still load
+        run: python3 scripts/check-crcs.py out/vmlinux.symvers
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp out/arch/arm64/boot/Image.gz dist/
+          cp out/.config dist/km6_stock_zswap.config
+          sha256sum stock/*.img > dist/STOCK_IMAGE_SHA256 2>/dev/null || true
+          (cd dist && sha256sum * > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: km6-gki-image
+          path: dist/

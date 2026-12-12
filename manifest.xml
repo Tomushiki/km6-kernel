@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Source manifest for TECNO KM6 (CK7n, MT6789 Helio G99), Android 14.
+
+  This mirrors the way the device actually ships: a Google GKI monolith
+  plus out-of-tree MediaTek vendor modules, not one big MediaTek tree.
+
+  repo init -u <this file's repo> -m manifest.xml
+-->
+<manifest>
+  <remote  name="aosp" fetch="https://android.googlesource.com" />
+  <remote  name="gh"   fetch="https://github.com" />
+  <remote  name="gh-ln" fetch="https://github.com/LineageOS" />
+
+  <!-- 1. The monolith. This is the exact source of the running kernel. -->
+  <project path="common"
+           name="kernel/common"
+           remote="aosp"
+           revision="common-android12-5.10-lts">
+    <annotation name="branch_name" value="android12-5.10-lts" />
+  </project>
+
+  <!-- 2. Reference vendor kernel: full monolithic MediaTek 5.10 tree with
+          real mt6789 DTS and drivers/misc/mediatek. Used for driver and
+          device-tree source, NOT for booting this device (ours is GKI). -->
+  <project path="reference/daylight-5.10"
+           name="makedaylight/android_kernel_5.10_daylight_mt6789"
+           remote="gh"
+           revision="daylight/mt6789_t_13.0_daylight_dc_1" />
+
+  <!-- 3. Optional: MediaTek kernel_device_modules split tree. Only 6.12
+          exists publicly for mt6789 today, so this needs rebasing before
+          it will match a 5.10 vendor_boot. -->
+  <project path="reference/mtk-modules-6.12"
+           name="t70-pro-multi-os/android_kernel_mediatek_mt6789-modules"
+           remote="gh"
+           revision="android16-6.12" />
+
+  <!-- 4. KernelSU Next (the root solution this phone runs as a module). -->
+  <project path="external/kernelsu"
+           name="rifsxd/KernelSU-Next"
+           remote="gh"
+           revision="next" />
+</manifest>
