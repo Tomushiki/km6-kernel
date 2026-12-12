@@ -20,24 +20,31 @@ jobs:
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
           sudo docker system prune -af || true
+          sudo rm -rf /tmp/* /var/tmp/* || true
           echo '--- disk after cleanup ---'
           df -h /
 
           current_swap_kb=$(awk 'NR > 1 { total += $3 } END { print total + 0 }' /proc/swaps)
-          target_swap_kb=$((12 * 1024 * 1024))
-          reserve_kb=$((8 * 1024 * 1024))
+          min_extra_swap_kb=$((16 * 1024 * 1024))
+          preferred_extra_swap_kb=$((20 * 1024 * 1024))
+          reserve_kb=$((12 * 1024 * 1024))
           available_kb=$(df --output=avail / | tail -1)
-          needed_kb=$((target_swap_kb - current_swap_kb))
-          [ "$needed_kb" -lt 0 ] && needed_kb=0
           max_new_swap_kb=$((available_kb - reserve_kb))
-          [ "$max_new_swap_kb" -lt 0 ] && max_new_swap_kb=0
-          [ "$needed_kb" -gt "$max_new_swap_kb" ] && needed_kb="$max_new_swap_kb"
+          if [ "$max_new_swap_kb" -lt "$min_extra_swap_kb" ]; then
+            echo "insufficient disk for required extra swap: available=${available_kb}K reserve=${reserve_kb}K max_new=${max_new_swap_kb}K minimum=${min_extra_swap_kb}K" >&2
+            exit 1
+          fi
+          new_swap_kb="$preferred_extra_swap_kb"
+          [ "$new_swap_kb" -gt "$max_new_swap_kb" ] && new_swap_kb="$max_new_swap_kb"
 
-          if [ "$needed_kb" -gt 0 ]; then
-            sudo fallocate -l "${needed_kb}K" /swapfile.km6
-            sudo chmod 600 /swapfile.km6
-            sudo mkswap /swapfile.km6
-            sudo swapon /swapfile.km6
+          sudo fallocate -l "${new_swap_kb}K" /swapfile.km6
+          sudo chmod 600 /swapfile.km6
+          sudo mkswap /swapfile.km6
+          sudo swapon /swapfile.km6
+          active_swap_kb=$(awk 'NR > 1 { total += $3 } END { print total + 0 }' /proc/swaps)
+          if [ "$active_swap_kb" -lt $((current_swap_kb + min_extra_swap_kb)) ]; then
+            echo "swap activation check failed: before=${current_swap_kb}K after=${active_swap_kb}K required_at_least=$((current_swap_kb + min_extra_swap_kb))K" >&2
+            exit 1
           fi
           echo '--- resources after cleanup/swap ---'
           free -h
@@ -119,7 +126,7 @@ jobs:
                 swapon --show
                 echo '---'
               } >> "$resource_log"
-              sleep 180
+              sleep 60
             done
           ) &
           monitor_pid=$!
