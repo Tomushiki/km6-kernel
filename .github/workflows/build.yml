@@ -93,7 +93,7 @@ jobs:
           echo '--- build started ---' | tee dist/build.log
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
-              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j2 Image.gz \
+              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j4 Image.gz \
               2>&1 | tee -a dist/build.log
 
       - name: CRC gate - stock vendor modules must still load

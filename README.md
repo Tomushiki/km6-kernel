@@ -1,5 +1,7 @@
 # KM6 device source tree
 
+> Experimental and untested on hardware.
+
 TECNO KM6 (fingerprint `TECNO/CK7n-GL`), MT6789 / Helio G99, Android 14.
 
 - **Stock kernel (what we build)**: `5.10.246-android12-9-00016-g101c234ed89f-ab15260231`,
