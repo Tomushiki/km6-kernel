@@ -6,9 +6,43 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free runner disk and provision swap
+        run: |
+          set -euxo pipefail
+          echo '--- disk before cleanup ---'
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+            /usr/local/share/powershell /usr/local/lib/node_modules || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo docker system prune -af || true
+          echo '--- disk after cleanup ---'
+          df -h /
+
+          current_swap_kb=$(awk 'NR > 1 { total += $3 } END { print total + 0 }' /proc/swaps)
+          target_swap_kb=$((12 * 1024 * 1024))
+          reserve_kb=$((8 * 1024 * 1024))
+          available_kb=$(df --output=avail / | tail -1)
+          needed_kb=$((target_swap_kb - current_swap_kb))
+          [ "$needed_kb" -lt 0 ] && needed_kb=0
+          max_new_swap_kb=$((available_kb - reserve_kb))
+          [ "$max_new_swap_kb" -lt 0 ] && max_new_swap_kb=0
+          [ "$needed_kb" -gt "$max_new_swap_kb" ] && needed_kb="$max_new_swap_kb"
+
+          if [ "$needed_kb" -gt 0 ]; then
+            sudo fallocate -l "${needed_kb}K" /swapfile.km6
+            sudo chmod 600 /swapfile.km6
+            sudo mkswap /swapfile.km6
+            sudo swapon /swapfile.km6
+          fi
+          echo '--- resources after cleanup/swap ---'
+          free -h
+          df -h /
+          swapon --show
 
       - name: Fetch kernel source at the exact stock commit (5.10.246)
         run: |
@@ -39,9 +73,28 @@ jobs:
 
       - name: Build Image.gz
         run: |
+          set -o pipefail
+          mkdir -p dist
+          resource_log=dist/resource-usage.log
+          (
+            while :; do
+              {
+                date -Is
+                free -h
+                df -h /
+                swapon --show
+                echo '---'
+              } >> "$resource_log"
+              sleep 180
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          echo '--- build started ---' | tee dist/build.log
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
-              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image.gz
+              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j2 Image.gz \
+              2>&1 | tee -a dist/build.log
 
       - name: CRC gate - stock vendor modules must still load
         run: python3 scripts/check-crcs.py out/vmlinux.symvers
@@ -55,6 +108,8 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: km6-gki-image
           path: dist/
+          if-no-files-found: warn
