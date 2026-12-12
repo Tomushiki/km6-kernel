@@ -33,12 +33,14 @@ jobs:
           ( cd out && ../common/scripts/kconfig/merge_config.sh -m \
               ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config )
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+              CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
           grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)=' out/.config
 
       - name: Build Image.gz
         run: |
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+              CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image.gz
 
       - name: CRC gate - stock vendor modules must still load
