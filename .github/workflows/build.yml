@@ -72,6 +72,12 @@ jobs:
           grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)' out/.config || true
           ! grep -Eq '^CONFIG_(FRONTSWAP|ZSWAP|ZBUD|ZSMALLOC)=' out/.config
 
+      - name: Upload resolved control config
+        uses: actions/upload-artifact@v4
+        with:
+          name: km6-control-resolved-config
+          path: out/.config
+
       - name: Build Image.gz
         run: |
           set -o pipefail
@@ -94,13 +100,21 @@ jobs:
           echo '--- build started ---' | tee dist/build.log
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
-              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j4 Image.gz \
+              KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j3 Image.gz \
               2>&1 | tee -a dist/build.log
 
       - name: Save vmlinux.symvers for control comparison
         if: always()
         run: |
           if [ -f out/vmlinux.symvers ]; then cp out/vmlinux.symvers dist/; fi
+
+      - name: Upload vmlinux.symvers before CRC gate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: km6-control-symvers
+          path: dist/vmlinux.symvers
+          if-no-files-found: warn
 
       - name: CRC gate - stock vendor modules must still load
         run: python3 scripts/check-crcs.py out/vmlinux.symvers
