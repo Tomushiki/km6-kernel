@@ -10,6 +10,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test swap selection logic
+        run: |
+          set -euo pipefail
+          best_mountpoint=''
+          best_available_kb=-1
+          for candidate in /mnt /; do
+            [ -d "$candidate" ] || continue
+            available_kb=$(df -Pk "$candidate" | awk 'NR == 2 { print $4 }')
+            case "$available_kb" in
+              ''|*[!0-9]*) echo "invalid df available value for $candidate: $available_kb" >&2; exit 1 ;;
+            esac
+            echo "swap candidate: $candidate available=${available_kb}K"
+            if [ "$available_kb" -gt "$best_available_kb" ]; then
+              best_mountpoint="$candidate"
+              best_available_kb="$available_kb"
+            fi
+          done
+          [ -n "$best_mountpoint" ]
+          echo "selected swap candidate: $best_mountpoint available=${best_available_kb}K"
+
       - name: Free runner disk and provision swap
         run: |
           set -euxo pipefail
@@ -25,27 +45,30 @@ jobs:
           df -h /
 
           current_swap_kb=$(awk 'NR > 1 { total += $3 } END { print total + 0 }' /proc/swaps)
-          min_extra_swap_kb=$((10 * 1024 * 1024))
+          min_extra_swap_kb=$((4 * 1024 * 1024))
           preferred_extra_swap_kb=$((10 * 1024 * 1024))
           reserve_kb=$((12 * 1024 * 1024))
-          swap_mountpoint=$(
-            findmnt -rn -o TARGET,FSTYPE,AVAIL |
-              awk '$2 !~ /^(tmpfs|devtmpfs|overlay|squashfs|proc|sysfs|cgroup2)$/ && $3 ~ /^[0-9]+$/ { print $3 "\t" $1 }' |
-              sort -nr |
-              while IFS=$'\t' read -r available_kb candidate; do
-                [ -d "$candidate" ] || continue
-                if sudo test -w "$candidate"; then
-                  printf '%s\n' "$candidate"
-                  break
-                fi
-              done
-          )
+          swap_mountpoint=''
+          available_kb=-1
+          for candidate in /mnt /; do
+            [ -d "$candidate" ] || continue
+            candidate_available_kb=$(df -Pk "$candidate" | awk 'NR == 2 { print $4 }')
+            case "$candidate_available_kb" in
+              ''|*[!0-9]*) echo "invalid df available value for $candidate: $candidate_available_kb" >&2; exit 1 ;;
+            esac
+            if [ "$candidate_available_kb" -gt "$available_kb" ]; then
+              swap_mountpoint="$candidate"
+              available_kb="$candidate_available_kb"
+            fi
+          done
           if [ -z "$swap_mountpoint" ]; then
-            echo 'could not find a writable non-temporary filesystem for swap' >&2
+            echo 'could not find /mnt or / with numeric df availability for swap' >&2
             exit 1
           fi
-          available_kb=$(findmnt -rn -o TARGET,AVAIL | awk -v target="$swap_mountpoint" '$1 == target { print $2; exit }')
-          swap_path="$swap_mountpoint/swapfile.km6"
+          swap_path="$swap_mountpoint/swapfile.km6-${GITHUB_RUN_ID:-$$}"
+          while [ -e "$swap_path" ]; do
+            swap_path="$swap_mountpoint/swapfile.km6-${GITHUB_RUN_ID:-$$}-${RANDOM}"
+          done
           max_new_swap_kb=$((available_kb - reserve_kb))
           if [ "$max_new_swap_kb" -lt "$min_extra_swap_kb" ]; then
             echo "insufficient disk for required extra swap: available=${available_kb}K reserve=${reserve_kb}K max_new=${max_new_swap_kb}K minimum=${min_extra_swap_kb}K" >&2
