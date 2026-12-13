@@ -195,6 +195,7 @@ jobs:
               allowed.update({
                   'CONFIG_ZRAM': 'n',
                   'CONFIG_ZSMALLOC': 'y',
+                  'CONFIG_ZBUD': 'n',
                   'CONFIG_ZSMALLOC_STAT': 'n',
                   'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zsmalloc"',
                   'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
