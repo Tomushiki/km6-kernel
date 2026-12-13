@@ -25,8 +25,8 @@ jobs:
           df -h /
 
           current_swap_kb=$(awk 'NR > 1 { total += $3 } END { print total + 0 }' /proc/swaps)
-          min_extra_swap_kb=$((16 * 1024 * 1024))
-          preferred_extra_swap_kb=$((20 * 1024 * 1024))
+          min_extra_swap_kb=$((10 * 1024 * 1024))
+          preferred_extra_swap_kb=$((10 * 1024 * 1024))
           reserve_kb=$((12 * 1024 * 1024))
           swap_mountpoint=$(
             findmnt -rn -o TARGET,FSTYPE,AVAIL |
@@ -112,12 +112,69 @@ jobs:
 
       - name: Config (stock IKCONFIG + zswap fragment)
         run: |
+          set -euo pipefail
           mkdir -p out
+          cat > out/km6_thinlto.fragment <<'EOF'
+          # Reversible ThinLTO test override; CFI and all other options stay stock.
+          # CONFIG_LTO_CLANG_FULL is not set
+          CONFIG_LTO_CLANG_THIN=y
+          EOF
           ( cd out && ../common/scripts/kconfig/merge_config.sh -m \
-              ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config )
+              ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config \
+              km6_thinlto.fragment )
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
+          set +e
+          diff -u config/km6_stock.config out/.config | tee out/config-vs-stock.diff
+          diff_status=${PIPESTATUS[0]}
+          set -e
+          [ "$diff_status" -le 1 ]
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def parse(path):
+              values = {}
+              for line in Path(path).read_text().splitlines():
+                  if line.startswith('CONFIG_') and '=' in line:
+                      key, value = line.split('=', 1)
+                      values[key] = value
+                  elif line.startswith('# CONFIG_') and line.endswith(' is not set'):
+                      key = line[2:-len(' is not set')]
+                      values[key] = 'n'
+              return values
+
+          stock = parse('config/km6_stock.config')
+          resolved = parse('out/.config')
+          changed = sorted(key for key in set(stock) | set(resolved)
+                           if stock.get(key) != resolved.get(key))
+          allowed = {
+              'CONFIG_FRONTSWAP', 'CONFIG_ZSWAP',
+              'CONFIG_ZPOOL', 'CONFIG_ZBUD',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD', 'CONFIG_ZSWAP_DEFAULT_ON',
+              'CONFIG_LTO_CLANG_FULL', 'CONFIG_LTO_CLANG_THIN',
+          }
+          lines = []
+          for key in changed:
+              before = stock.get(key, '<missing>')
+              after = resolved.get(key, '<missing>')
+              lines.append(f'{key}: {before} -> {after}\n')
+          Path('out/config-symbol-diff.txt').write_text(''.join(lines))
+          unexpected = [key for key in changed if key not in allowed]
+          if unexpected:
+              raise SystemExit(
+                  'unexpected resolved .config changes: ' + ', '.join(unexpected))
+          if resolved.get('CONFIG_LTO_CLANG_THIN') != 'y':
+              raise SystemExit('CONFIG_LTO_CLANG_THIN is not enabled')
+          if resolved.get('CONFIG_LTO_CLANG_FULL') != 'n':
+              raise SystemExit('CONFIG_LTO_CLANG_FULL was not disabled')
+          for key in ('CONFIG_CFI_CLANG', 'CONFIG_CFI_CLANG_SHADOW',
+                      'CONFIG_LTO', 'CONFIG_LTO_CLANG'):
+              if resolved.get(key) != stock.get(key):
+                  raise SystemExit(f'{key} changed unexpectedly')
+          PY
+          echo '--- resolved config symbol changes ---'
+          cat out/config-symbol-diff.txt
           grep -Eq '^CONFIG_FRONTSWAP=y$' out/.config
           grep -Eq '^CONFIG_ZSWAP=y$' out/.config
           grep -Eq '^CONFIG_ZBUD=y$' out/.config
@@ -125,10 +182,16 @@ jobs:
           ! grep -Eq '^CONFIG_ZSMALLOC=' out/.config
 
       - name: Upload resolved zswap config
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: km6-zswap-resolved-config
-          path: out/.config
+          name: km6-thinlto-resolved-config
+          path: |
+            out/.config
+            out/config-vs-stock.diff
+            out/config-symbol-diff.txt
+            out/km6_thinlto.fragment
+          if-no-files-found: warn
 
       - name: Build Image.gz
         run: |
