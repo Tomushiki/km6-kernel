@@ -188,10 +188,10 @@ jobs:
               'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_LZO': 'y',
               'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_ZSTD': 'n',
               'CONFIG_ZSWAP_DEFAULT_ON': 'y',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zbud"',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zsmalloc"',
               'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'y',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'n',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'n',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'y',
           }
           lines = []
           for key in changed:
@@ -223,7 +223,10 @@ jobs:
           grep -Eq '^CONFIG_ZSWAP=y$' out/.config
           grep -Eq '^CONFIG_ZBUD=y$' out/.config
           grep -Eq '^CONFIG_ZSWAP_DEFAULT_ON=y$' out/.config
-          ! grep -Eq '^CONFIG_ZSMALLOC=' out/.config
+          grep -Eq '^CONFIG_ZSMALLOC=y$' out/.config
+          grep -Eq '^CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC=y$' out/.config
+          grep -Eq '^CONFIG_ZSWAP_ZPOOL_DEFAULT="zsmalloc"$' out/.config
+          ! grep -Eq '^CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD=y$' out/.config
 
       - name: Upload resolved zswap config
         if: always()
