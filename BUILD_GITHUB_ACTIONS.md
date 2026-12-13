@@ -101,6 +101,7 @@ No GNU cross binutils is needed: the build passes `LLVM=1 LLVM_IAS=1`.
 |---|---|
 | `config/km6_stock.config` | **base**: the stock kernel's own IKCONFIG dump (5,366 symbols), with **one documented edit** — `TRIM_UNUSED_KSYMS` disabled, see the comment at that option |
 | `config/km6_stock_zswap_fragment.config` | the only other delta: `FRONTSWAP/ZSWAP/ZBUD/ZSWAP_DEFAULT_ON`, **zbud** pool (avoids duplicating the vendor `zsmalloc.ko`), `ZSMALLOC` stays off |
+| `out/km6_thinlto.fragment` | **build-time only**, written by the workflow, never committed: switches stock full LTO to ThinLTO. See `notes/thinlto.md` |
 | `config/km6_defconfig` | ⛔ `/proc/config.gz` of the *custom* running kernel — reference only |
 | `config/km6_gki_fragment.config` | ⛔ deltas of that custom kernel — **never for public builds** |
 
@@ -127,11 +128,35 @@ grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZPOOL|ZBUD|ZSMALLOC)=' out/.config
 
 ## 6. Build
 
+> **CI uses ThinLTO, not stock full LTO.** Full LTO is the peak-memory step
+> and is what killed a CI runner at 59 minutes; thin LTO builds the same source
+> in ~17 minutes. The switch is a per-run fragment, the stock config file is
+> never edited, and LTO mode cannot change a genksyms CRC. Read
+> `notes/thinlto.md` before changing this — it records the measurements, the
+> config allow-list and what the deviation does and does not cost.
+
 ```sh
 export PATH="$HOME/clang/bin:$PATH"
+
+# CI: thin LTO instead of the stock full LTO (see notes/thinlto.md)
+cat > out/km6_thinlto.fragment <<'EOF'
+# CONFIG_LTO_CLANG_FULL is not set
+CONFIG_LTO_CLANG_THIN=y
+EOF
+( cd out && ../common/scripts/kconfig/merge_config.sh -m \
+    ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config \
+    km6_thinlto.fragment )
 make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+    CC="clang --target=aarch64-linux-gnu" \
+    KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
+
+make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+    CC="clang --target=aarch64-linux-gnu" \
     KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image.gz
 ```
+
+For a stock-identical binary, drop the fragment (stock is
+`CONFIG_LTO_CLANG_FULL=y`) and give the machine 16 GB of RAM or more.
 
 Output: **`out/arch/arm64/boot/Image.gz`** — gzip, which is what this device's
 `boot.img` uses (do not use `Image.lz4` from `build.config.gki.aarch64`).
@@ -254,15 +279,49 @@ fastboot flash dtbo stock/dtbo.img      # phone's current dtbo is patched!
 
 or from rooted Android: `su -c 'dd if=out/new-boot.img of=/dev/block/by-name/boot_a'`.
 
+### 9.1 AnyKernel3 flashable zip
+
+The CI output is also packaged as an AK3 zip (`km6-thinlto-zswap-anykernel3-*.zip`).
+Its `anykernel.sh` is deliberately narrow:
+
+| property | value | why |
+|---|---|---|
+| `do.modules` | `0` | the 431 stock vendor `.ko` are never replaced — that is the whole point of the CRC gate |
+| `BLOCK` | `/dev/block/by-name/boot` + `IS_SLOT_DEVICE=1` | writes only the active `boot_a`/`boot_b` |
+| ramdisk | untouched (`split_boot` keeps it) | no vendor ramdisk, no Magisk injection |
+| `NO_VBMETA_PARTITION_PATCH` | `1` | nothing outside `boot` is touched |
+| `PATCH_VBMETA_FLAG` | `0` | no vbmeta rewrite |
+| `do.devicecheck` | `1`, `device.name1=KM6` | refuses to flash a different device |
+
+The device check was verified on the phone itself (2026-12-13), not assumed:
+
+```
+ro.product.device      = KM6
+ro.product.vendor.device = KM6
+ro.product.odm.device  = KM6
+ro.product.name        = lineage_KM6
+ro.product.model       = TECNO KM6
+```
+
+`anykernel.sh` compares against `ro.product.device`, which is `KM6`, so the
+check passes. `CK7n` is the project code and does **not** need to be listed;
+adding it would only widen the check. An AK3 abort on a name mismatch is
+harmless — nothing is written — so this stays conservative on purpose.
+
 ## 10. Known risks
 
-1. **No full build has run yet** — config resolution and DTS compile are
-   verified; the first CI run may still fail on toolchain/kbuild issues.
-2. **`LTO_CLANG_FULL=y` is stock** (not ThinLTO) and full LTO on a 2 vCPU
-   runner is slow and RAM-hungry; `timeout-minutes: 240` may not be enough. If
-   it OOMs or times out, set `CONFIG_LTO_NONE=y` for CI only — LTO changes no
-   genksyms CRC, so the CRC gate and stock modules stay valid, but the result
-   is then not bit-faithful to stock.
+1. **Builds and gate pass, hardware does not yet.** Run `49097172624` built a
+   ThinLTO zswap image and passed the CRC gate (326 mismatches → 0). Nothing
+   has been flashed or stress-tested: vendor modules loading at boot, and
+   `swapon`/`swapoff` + zswap stats, are still unproven.
+2. **`LTO_CLANG_FULL=y` is stock; CI builds ThinLTO instead.** That is a real
+   deviation in codegen, not a cosmetic setting — chosen because full LTO is
+   what pushed a CI runner into swap death at 59 minutes, while thin LTO builds
+   in ~17. LTO cannot change a genksyms CRC, so the ABI proof and the stock
+   modules stay valid. Full rationale, measurements and the revert path are in
+   `notes/thinlto.md`. For a stock-identical binary, build full LTO on a 16 GB+
+   machine. Do not switch to `CONFIG_LTO_NONE=y` for a *published* image; it is
+   acceptable only for a local CRC-only check.
 3. **Never enable `CONFIG_ZSMALLOC`** in the monolith: the device ships
    `zram.ko` + `zsmalloc.ko` as vendor modules, and zram's swap device is what
    makes zswap useful.
