@@ -150,10 +150,12 @@ jobs:
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
           set +e
           diff -u config/km6_stock.config out/.config | tee out/config-vs-stock.diff
+          cp out/.config out/resolved.config
           diff_status=${PIPESTATUS[0]}
           set -e
           [ "$diff_status" -le 1 ]
           python3 - <<'PY'
+          import os
           from pathlib import Path
 
           def parse(path):
@@ -188,11 +190,24 @@ jobs:
               'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_LZO': 'y',
               'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_ZSTD': 'n',
               'CONFIG_ZSWAP_DEFAULT_ON': 'y',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zsmalloc"',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'n',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'y',
           }
+          if os.environ.get('GITHUB_REF_NAME') == 'zsmalloc-test':
+              allowed.update({
+                  'CONFIG_ZRAM': 'n',
+                  'CONFIG_ZSMALLOC': 'y',
+                  'CONFIG_ZSMALLOC_STAT': 'n',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zsmalloc"',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'n',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'y',
+              })
+          else:
+              allowed.update({
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zbud"',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'y',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'n',
+              })
           lines = []
           for key in changed:
               before = stock.get(key, '<missing>')
@@ -234,7 +249,7 @@ jobs:
         with:
           name: km6-thinlto-resolved-config
           path: |
-            out/.config
+            out/resolved.config
             out/config-vs-stock.diff
             out/config-symbol-diff.txt
             out/km6_thinlto.fragment
