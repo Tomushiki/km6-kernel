@@ -28,7 +28,24 @@ jobs:
           min_extra_swap_kb=$((16 * 1024 * 1024))
           preferred_extra_swap_kb=$((20 * 1024 * 1024))
           reserve_kb=$((12 * 1024 * 1024))
-          available_kb=$(df --output=avail / | tail -1)
+          swap_mountpoint=$(
+            findmnt -rn -o TARGET,FSTYPE,AVAIL |
+              awk '$2 !~ /^(tmpfs|devtmpfs|overlay|squashfs|proc|sysfs|cgroup2)$/ && $3 ~ /^[0-9]+$/ { print $3 "\t" $1 }' |
+              sort -nr |
+              while IFS=$'\t' read -r available_kb candidate; do
+                [ -d "$candidate" ] || continue
+                if sudo test -w "$candidate"; then
+                  printf '%s\n' "$candidate"
+                  break
+                fi
+              done
+          )
+          if [ -z "$swap_mountpoint" ]; then
+            echo 'could not find a writable non-temporary filesystem for swap' >&2
+            exit 1
+          fi
+          available_kb=$(findmnt -rn -o TARGET,AVAIL | awk -v target="$swap_mountpoint" '$1 == target { print $2; exit }')
+          swap_path="$swap_mountpoint/swapfile.km6"
           max_new_swap_kb=$((available_kb - reserve_kb))
           if [ "$max_new_swap_kb" -lt "$min_extra_swap_kb" ]; then
             echo "insufficient disk for required extra swap: available=${available_kb}K reserve=${reserve_kb}K max_new=${max_new_swap_kb}K minimum=${min_extra_swap_kb}K" >&2
@@ -37,10 +54,11 @@ jobs:
           new_swap_kb="$preferred_extra_swap_kb"
           [ "$new_swap_kb" -gt "$max_new_swap_kb" ] && new_swap_kb="$max_new_swap_kb"
 
-          sudo fallocate -l "${new_swap_kb}K" /swapfile.km6
-          sudo chmod 600 /swapfile.km6
-          sudo mkswap /swapfile.km6
-          sudo swapon /swapfile.km6
+          echo "placing ${new_swap_kb}K swapfile at ${swap_path} on ${swap_mountpoint}"
+          sudo fallocate -l "${new_swap_kb}K" "$swap_path"
+          sudo chmod 600 "$swap_path"
+          sudo mkswap "$swap_path"
+          sudo swapon "$swap_path"
           active_swap_kb=$(awk 'NR > 1 { total += $3 } END { print total + 0 }' /proc/swaps)
           if [ "$active_swap_kb" -lt $((current_swap_kb + min_extra_swap_kb)) ]; then
             echo "swap activation check failed: before=${current_swap_kb}K after=${active_swap_kb}K required_at_least=$((current_swap_kb + min_extra_swap_kb))K" >&2
@@ -130,12 +148,24 @@ jobs:
             done
           ) &
           monitor_pid=$!
-          trap 'kill "$monitor_pid" 2>/dev/null || true' EXIT
+          renice -n 19 -p "$monitor_pid" >/dev/null 2>&1 || true
+          trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
           echo '--- build started ---' | tee dist/build.log
-          make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
+          timeout --foreground --signal=TERM --kill-after=60s 55m \
+            make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j3 Image.gz \
               2>&1 | tee -a dist/build.log
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: km6-build-diagnostics
+          path: |
+            dist/build.log
+            dist/resource-usage.log
+          if-no-files-found: warn
 
       - name: Save vmlinux.symvers for control comparison
         if: always()
