@@ -293,6 +293,9 @@ jobs:
       - name: Collect
         run: |
           mkdir -p dist
+          image=out/arch/arm64/boot/Image.gz
+          test -s "$image" || { echo "missing or empty $image" >&2; exit 1; }
+          cp "$image" dist/Image.gz
           cp out/.config dist/km6_stock_control.config
           (cd dist && sha256sum * > SHA256SUMS)
 
