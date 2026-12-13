@@ -172,10 +172,26 @@ jobs:
           changed = sorted(key for key in set(stock) | set(resolved)
                            if stock.get(key) != resolved.get(key))
           allowed = {
-              'CONFIG_FRONTSWAP', 'CONFIG_ZSWAP',
-              'CONFIG_ZPOOL', 'CONFIG_ZBUD',
-              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD', 'CONFIG_ZSWAP_DEFAULT_ON',
-              'CONFIG_LTO_CLANG_FULL', 'CONFIG_LTO_CLANG_THIN',
+              'CONFIG_CRYPTO_LZO': 'y',
+              'CONFIG_FRONTSWAP': 'y',
+              'CONFIG_LTO_CLANG_FULL': 'n',
+              'CONFIG_LTO_CLANG_THIN': 'y',
+              'CONFIG_Z3FOLD': 'n',
+              'CONFIG_ZBUD': 'y',
+              'CONFIG_ZPOOL': 'y',
+              'CONFIG_ZSWAP': 'y',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT': '"lzo"',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_842': 'n',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_DEFLATE': 'n',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_LZ4': 'n',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_LZ4HC': 'n',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_LZO': 'y',
+              'CONFIG_ZSWAP_COMPRESSOR_DEFAULT_ZSTD': 'n',
+              'CONFIG_ZSWAP_DEFAULT_ON': 'y',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zbud"',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'y',
+              'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'n',
           }
           lines = []
           for key in changed:
@@ -187,10 +203,15 @@ jobs:
           if unexpected:
               raise SystemExit(
                   'unexpected resolved .config changes: ' + ', '.join(unexpected))
-          if resolved.get('CONFIG_LTO_CLANG_THIN') != 'y':
-              raise SystemExit('CONFIG_LTO_CLANG_THIN is not enabled')
-          if resolved.get('CONFIG_LTO_CLANG_FULL') != 'n':
-              raise SystemExit('CONFIG_LTO_CLANG_FULL was not disabled')
+          wrong_values = [
+              f'{key}: expected {expected}, got {resolved.get(key, "<missing>")}'
+              for key, expected in allowed.items()
+              if resolved.get(key) != expected
+          ]
+          if wrong_values:
+              raise SystemExit(
+                  'resolved .config values differ from expectations: ' +
+                  ', '.join(wrong_values))
           for key in ('CONFIG_CFI_CLANG', 'CONFIG_CFI_CLANG_SHADOW',
                       'CONFIG_LTO', 'CONFIG_LTO_CLANG'):
               if resolved.get(key) != stock.get(key):
