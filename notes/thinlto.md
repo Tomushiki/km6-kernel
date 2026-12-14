@@ -47,7 +47,9 @@ difference is in an explicit allow-list:
 - `CONFIG_LTO_CLANG_FULL` → `n`, `CONFIG_LTO_CLANG_THIN` → `y`
 - the zswap set: `FRONTSWAP`, `ZSWAP`, `ZSWAP_DEFAULT_ON`, `ZPOOL`, `ZBUD`,
   `ZSWAP_ZPOOL_DEFAULT*`, `ZSWAP_COMPRESSOR_DEFAULT*`, `CRYPTO_LZO`
-- `CONFIG_Z3FOLD` → `n`, `CONFIG_ZSMALLOC` unset
+- `CONFIG_Z3FOLD` → `n`, `CONFIG_ZSMALLOC` unset on the default `zbud` run;
+  the allow-list carries a matching `z3fold` table for the opt-in experiment
+  (§5.1 of `BUILD_GITHUB_ACTIONS.md`, `notes/z3fold-experiment.md`)
 
 It also asserts `CONFIG_LTO`, `CONFIG_LTO_CLANG`, `CONFIG_CFI_CLANG` and
 `CONFIG_CFI_CLANG_SHADOW` are byte-identical to stock. Anything else drifting
