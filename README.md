@@ -123,12 +123,15 @@ loading as long as exported symbol layouts do not change — and
 
 - `/storage/emulated/0` is mounted `noexec`, so Kbuild's helper scripts
   cannot run there at all.
-- `CONFIG_LTO_CLANG_FULL=y` (stock is *full* LTO, not thin) wants many cores
-  and lots of RAM; a 2-vCPU CI runner may need `CONFIG_LTO_NONE=y` for CI —
-  LTO moves no genksyms CRCs, so the gate and stock modules stay valid.
+- `CONFIG_LTO_CLANG_FULL=y` (stock is *full* LTO) wants many cores and lots of
+  RAM, and is what killed a 2-vCPU CI runner at 59 minutes. CI builds
+  **ThinLTO** instead (~17 min); LTO moves no genksyms CRCs, so the gate and
+  the stock modules stay valid. Measurements: `notes/thinlto.md`.
 
 So: Codespace, CI runner or PC. `BUILD_GITHUB_ACTIONS.md` has the exact
 workflow (fetch by sha, clang-r416183b, config, build, CRC gate, artifact).
+`workflow_dispatch` also takes a `zpool` input: `zbud` by default, `z3fold`
+as an opt-in experiment (`notes/z3fold-experiment.md`).
 
 ## Flashing (recovered device required)
 

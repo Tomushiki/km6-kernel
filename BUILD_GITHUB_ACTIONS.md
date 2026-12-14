@@ -102,6 +102,7 @@ No GNU cross binutils is needed: the build passes `LLVM=1 LLVM_IAS=1`.
 | `config/km6_stock.config` | **base**: the stock kernel's own IKCONFIG dump (5,366 symbols), with **one documented edit** — `TRIM_UNUSED_KSYMS` disabled, see the comment at that option |
 | `config/km6_stock_zswap_fragment.config` | the only other delta: `FRONTSWAP/ZSWAP/ZBUD/ZSWAP_DEFAULT_ON`, **zbud** pool (avoids duplicating the vendor `zsmalloc.ko`), `ZSMALLOC` stays off |
 | `out/km6_thinlto.fragment` | **build-time only**, written by the workflow, never committed: switches stock full LTO to ThinLTO. See `notes/thinlto.md` |
+| `out/km6_zpool.fragment` | **build-time only, optional**, written only when the `zpool` input is `z3fold`: selects z3fold as the zswap pool. See §5.1 |
 | `config/km6_defconfig` | ⛔ `/proc/config.gz` of the *custom* running kernel — reference only |
 | `config/km6_gki_fragment.config` | ⛔ deltas of that custom kernel — **never for public builds** |
 
@@ -125,6 +126,29 @@ grep -E 'CONFIG_(FRONTSWAP|ZSWAP|ZPOOL|ZBUD|ZSMALLOC)=' out/.config
 
 `KCFLAGS=-D__ANDROID_COMMON_KERNEL__` mirrors the stock build
 (`build.config.common`); `LLVM_IAS=1` mirrors `build.config.aarch64`.
+
+### 5.1 zswap pool: `zbud` (default) or `z3fold` (experiment)
+
+`workflow_dispatch` takes a `zpool` input, default `zbud`. Both values are a
+build-time choice, never a repository edit:
+
+| input | fragment written | resolved pool |
+|---|---|---|
+| `zbud` | none | `ZPOOL=y ZBUD=y`, default `"zbud"` — the shipped behaviour |
+| `z3fold` | `out/km6_zpool.fragment`: `CONFIG_Z3FOLD=y`, `CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD=y`, `# CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD is not set` | `ZPOOL=y Z3FOLD=y`, default `"z3fold"` |
+
+z3fold is safe to build in where zsmalloc is not: `mm/z3fold.c` has **zero
+`EXPORT_SYMBOL`s**, so it adds nothing to `vmlinux.symvers`, and
+`CONFIG_Z3FOLD` appears only in `mm/Makefile` (no header, no exported
+declaration). The workflow grows the allow-list by a matching `z3fold` entry so
+a mis-resolved choice (both pools on, or neither) fails, and on a z3fold run it
+asserts that no `z3fold_*` symbol appears in `out/vmlinux.symvers`.
+
+Validated locally with the tree's own `merge_config.sh` + `olddefconfig`: the
+two resolved `.config`s differ in **exactly five symbols** (`ZBUD`, `Z3FOLD`,
+`ZSWAP_ZPOOL_DEFAULT`, `..._ZBUD`, `..._Z3FOLD`), the allow-list accepts both,
+and the negative controls fail as intended. Device measurement plan and the
+double-compression caveat: `notes/z3fold-experiment.md`.
 
 ## 6. Build
 
@@ -256,6 +280,12 @@ jobs:
 
 The CRC step fails the job on any mismatch — that is the required behaviour.
 
+`.github/workflows/build.yml` in this repo is the authoritative version; the
+snippet above is the minimal skeleton. Beyond the CRC gate it adds: the ThinLTO
+fragment (§6, `notes/thinlto.md`), the config allow-list that refuses unexpected
+symbol drift, the `zpool` choice input (§5.1) with its conditional allow-list
+and export assert, the z3fold export check, and the vanilla guard (§9.2).
+
 ## 9. Repacking boot.img (verified)
 
 `scripts/repack.sh` copies **stock** `boot.img`, swaps only the kernel, and
@@ -308,12 +338,57 @@ check passes. `CK7n` is the project code and does **not** need to be listed;
 adding it would only widen the check. An AK3 abort on a name mismatch is
 harmless — nothing is written — so this stays conservative on purpose.
 
+### 9.2 The image is rootless by default
+
+Nothing in this tree is rooted. The phone's KernelSU is **LKM mode**: a
+separate `kernelsu.ko` loaded at runtime (466 KB, visible in `/proc/kallsyms`
+with its own `[kernelsu]` symbol group). It is not a config option, not part of
+the stock config dump, and not part of the fetched kernel source — so it cannot
+ride along into a build.
+
+What a build actually uses from the phone:
+
+| artifact | used for | can carry root? |
+|---|---|---|
+| `config/km6_stock.config` | the option list only | no — options cannot add out-of-tree code |
+| `config/stock-module-crcs.tsv` | comparing exported CRCs | no — read-only expectation table |
+| stock `boot.img` (repack) | ramdisk + header only | no — the kernel inside is replaced |
+
+The source is fetched fresh from `android.googlesource.com` at commit
+`101c234` and only `patches/*.patch` is applied.
+
+The workflow now **asserts** this instead of assuming it: after the build it
+scans the decompressed `Image.gz` for `kernelsu|susfs|apatch|ksud|ksu_*`, fails
+on any hit, and also fails if `common/drivers/kernelsu` appears in the source.
+Verified against the real image from run `49097172624`: 0 markers.
+
+Consequence, **verified on hardware 2026-12-13**: flashing this kernel does *not*
+remove the phone's root. After flashing run `49097172624` the device runs
+`5.10.246-g101c234ed89f-dirty` and KernelSU LKM still loads. Three reasons:
+
+1. KernelSU is a module on `/data`, not part of the kernel image, so replacing
+   the kernel does not delete it.
+2. With `CONFIG_MODVERSIONS=y`, `same_magic()` compares only the flag part
+   (`SMP preempt mod_unload modversions aarch64`), not the version string — so a
+   `5.10.275` module is not rejected for the version alone.
+3. The CRCs match. GKI freezes symbol CRCs per KMI generation, and this build is
+   stock `5.10.246` with stock CRCs, so the module's expected versions resolve.
+
+That last point is the useful one: root surviving is on-device evidence that the
+image really is GKI/KMI-compatible, which is a stronger statement than the CRC
+gate (the gate predicts it; this demonstrates it). A kernel with drifted CRCs —
+for example zswap enabled without `patches/0001-…` — would have failed exactly
+here.
+
 ## 10. Known risks
 
-1. **Builds and gate pass, hardware does not yet.** Run `49097172624` built a
-   ThinLTO zswap image and passed the CRC gate (326 mismatches → 0). Nothing
-   has been flashed or stress-tested: vendor modules loading at boot, and
-   `swapon`/`swapoff` + zswap stats, are still unproven.
+1. **Build and gate pass; hardware is only partly proven.** Run `49097172624`
+   built the ThinLTO zswap image and passed the CRC gate (326 mismatches → 0).
+   That image was flashed on 2026-12-13 and booted (`uname -r` =
+   `5.10.246-g101c234ed89f-dirty`), and KernelSU's LKM still loads — on-device
+   evidence that the stock CRCs really are compatible (§9.2). Still unmeasured:
+   zswap itself (`swapon`/`swapoff`, `/sys/kernel/debug/zswap`), and the z3fold
+   option has never been built at all.
 2. **`LTO_CLANG_FULL=y` is stock; CI builds ThinLTO instead.** That is a real
    deviation in codegen, not a cosmetic setting — chosen because full LTO is
    what pushed a CI runner into swap death at 59 minutes, while thin LTO builds
@@ -325,19 +400,24 @@ harmless — nothing is written — so this stays conservative on purpose.
 3. **Never enable `CONFIG_ZSMALLOC`** in the monolith: the device ships
    `zram.ko` + `zsmalloc.ko` as vendor modules, and zram's swap device is what
    makes zswap useful.
-4. **Never drop or change exported symbols** — `CONFIG_MODVERSIONS` keys on
+4. **The `z3fold` run is an experiment, not a default.** It builds, exports
+   nothing and leaves the CRCs alone, but z3fold is deprecated upstream and this
+   phone's swap is zram, so a page is compressed twice (zswap pool → zram). Use
+   it to measure, then decide. `zbud` (the default `zpool` input) stays the
+   shipped behaviour; see `notes/z3fold-experiment.md`.
+5. **Never drop or change exported symbols** — `CONFIG_MODVERSIONS` keys on
    them; the CRC gate exists to catch this.
-5. **vermagic**: with `CONFIG_MODVERSIONS=y`, `same_magic()` compares only the
+6. **vermagic**: with `CONFIG_MODVERSIONS=y`, `same_magic()` compares only the
    flags part (`SMP preempt mod_unload modversions aarch64`), not the version
    string — so a differing `uname -r` suffix is harmless as long as those flags
    match (they come from the stock config, so they do).
-6. **zswap is new here**: the stock kernel has no zswap
+7. **zswap is new here**: the stock kernel has no zswap
    (`# CONFIG_FRONTSWAP is not set`). It activates only once a swap device
    exists — the vendor `zram.ko` creates it.
-7. **AVB**: magiskboot drops/invalidates the boot image's vbmeta signature.
+8. **AVB**: magiskboot drops/invalidates the boot image's vbmeta signature.
    The device must be unlocked (it is rooted), and stock `dtbo` should be
    flashed with it.
-8. **KernelSU Next must stay disabled** for the first build (nothing in the
+9. **KernelSU Next must stay disabled** for the first build (nothing in the
    tree enables it — keep it that way).
-9. **Do not publish** partition dumps, `.img` files, keys, tokens, IMEI or
-   serial numbers, or the RootBridge APK.
+10. **Do not publish** partition dumps, `.img` files, keys, tokens, IMEI or
+    serial numbers, or the RootBridge APK.

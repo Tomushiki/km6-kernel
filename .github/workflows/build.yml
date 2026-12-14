@@ -1,6 +1,15 @@
 name: km6-gki
 on:
   workflow_dispatch:
+    inputs:
+      zpool:
+        description: 'zswap pool: zbud (stock behaviour) or z3fold (opt-in experiment)'
+        type: choice
+        required: true
+        default: zbud
+        options:
+          - zbud
+          - z3fold
 permissions:
   contents: write
 jobs:
@@ -137,14 +146,49 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out
+
+          # zswap pool for this run. zbud is the shipped/default behaviour and
+          # produces the same .config as before this input existed. z3fold is
+          # an opt-in experiment: a fragment layered on the zswap fragment,
+          # never an edit of config/km6_stock.config. See
+          # notes/z3fold-experiment.md.
+          zpool='${{ inputs.zpool }}'
+          [ -n "$zpool" ] || zpool=zbud
+
           cat > out/km6_thinlto.fragment <<'EOF'
           # Reversible ThinLTO test override; CFI and all other options stay stock.
           # CONFIG_LTO_CLANG_FULL is not set
           CONFIG_LTO_CLANG_THIN=y
           EOF
+
+          zpool_fragment=''
+          case "$zpool" in
+            zbud)
+              # Base fragment already pins ZSWAP_ZPOOL_DEFAULT_ZBUD=y.
+              ;;
+            z3fold)
+              printf '%s\n' \
+                '# OPTIONAL EXPERIMENT (not stock, revertible): z3fold becomes the' \
+                '# DEFAULT zswap pool, zbud stays built in so the pool can be' \
+                '# switched at runtime (zswap.zpool). Neither exports symbols, so' \
+                '# this adds no ABI surface; see notes/z3fold-experiment.md.' \
+                'CONFIG_ZBUD=y' \
+                'CONFIG_Z3FOLD=y' \
+                'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD=y' \
+                '# CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD is not set' \
+                > out/km6_zpool.fragment
+              zpool_fragment=km6_zpool.fragment
+              ;;
+            *)
+              echo "unknown zpool input: $zpool (expected zbud or z3fold)" >&2
+              exit 1
+              ;;
+          esac
+          echo "zswap pool selected: $zpool" | tee out/zpool-selection.txt
+
           ( cd out && ../common/scripts/kconfig/merge_config.sh -m \
               ../config/km6_stock.config ../config/km6_stock_zswap_fragment.config \
-              km6_thinlto.fragment )
+              km6_thinlto.fragment $zpool_fragment )
           make -C common ARCH=arm64 O=../out LLVM=1 LLVM_IAS=1 \
               CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" olddefconfig
@@ -153,8 +197,13 @@ jobs:
           diff_status=${PIPESTATUS[0]}
           set -e
           [ "$diff_status" -le 1 ]
-          python3 - <<'PY'
+          ZPOOL="$zpool" python3 - <<'PY'
+          import os
           from pathlib import Path
+
+          zpool = os.environ.get('ZPOOL', 'zbud')
+          if zpool not in ('zbud', 'z3fold'):
+              raise SystemExit(f'unknown ZPOOL: {zpool}')
 
           def parse(path):
               values = {}
@@ -193,6 +242,25 @@ jobs:
               'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'y',
               'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZSMALLOC': 'n',
           }
+          # The pool default is the only knob the zpool input moves. Both
+          # tables must describe exactly what the fragment produces, so a
+          # mis-resolved choice (both pools on, or neither) fails the build.
+          allowed.update({
+              'zbud': {
+                  'CONFIG_ZBUD': 'y',
+                  'CONFIG_Z3FOLD': 'n',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"zbud"',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'y',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'n',
+              },
+              'z3fold': {
+                  'CONFIG_ZBUD': 'y',
+                  'CONFIG_Z3FOLD': 'y',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT': '"z3fold"',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_ZBUD': 'n',
+                  'CONFIG_ZSWAP_ZPOOL_DEFAULT_Z3FOLD': 'y',
+              },
+          }[zpool])
           lines = []
           for key in changed:
               before = stock.get(key, '<missing>')
@@ -221,8 +289,21 @@ jobs:
           cat out/config-symbol-diff.txt
           grep -Eq '^CONFIG_FRONTSWAP=y$' out/.config
           grep -Eq '^CONFIG_ZSWAP=y$' out/.config
-          grep -Eq '^CONFIG_ZBUD=y$' out/.config
           grep -Eq '^CONFIG_ZSWAP_DEFAULT_ON=y$' out/.config
+          case "$zpool" in
+            zbud)
+              grep -Eq '^CONFIG_ZBUD=y$' out/.config
+              grep -Eq '^CONFIG_ZSWAP_ZPOOL_DEFAULT="zbud"$' out/.config
+              ;;
+            z3fold)
+              grep -Eq '^CONFIG_Z3FOLD=y$' out/.config
+              grep -Eq '^CONFIG_ZBUD=y$' out/.config
+              grep -Eq '^CONFIG_ZSWAP_ZPOOL_DEFAULT="z3fold"$' out/.config
+              ;;
+          esac
+          # Never zsmalloc: a built-in copy would export the same zs_* symbols
+          # the stock zsmalloc.ko owns and zram imports, so module.c would
+          # refuse that module ("exports duplicate symbol") and kill zram.
           ! grep -Eq '^CONFIG_ZSMALLOC=' out/.config
 
       - name: Upload resolved zswap config
@@ -235,6 +316,8 @@ jobs:
             out/config-vs-stock.diff
             out/config-symbol-diff.txt
             out/km6_thinlto.fragment
+            out/km6_zpool.fragment
+            out/zpool-selection.txt
           if-no-files-found: warn
 
       - name: Build Image.gz
@@ -263,6 +346,45 @@ jobs:
               CC="clang --target=aarch64-linux-gnu" \
               KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j3 Image.gz \
               2>&1 | tee -a dist/build.log
+
+      - name: Assert the z3fold experiment added no kernel exports
+        if: inputs.zpool == 'z3fold'
+        run: |
+          set -euo pipefail
+          symvers=out/vmlinux.symvers
+          test -s "$symvers" || { echo "missing or empty $symvers" >&2; exit 1; }
+          # The whole safety argument for this experiment is that z3fold
+          # exports nothing, so building it in cannot widen the kernel ABI.
+          # If that ever stops being true, stop before publishing.
+          if grep -q 'z3fold_' "$symvers"; then
+            echo 'error: z3fold exported symbols; the experiment widened the kernel ABI:' >&2
+            grep 'z3fold_' "$symvers" >&2
+            exit 1
+          fi
+          echo 'OK: z3fold is built in but exports nothing (no new ABI surface)'
+
+      - name: Assert the image is vanilla (no KernelSU / SUSFS / APatch)
+        run: |
+          set -euo pipefail
+          image=out/arch/arm64/boot/Image.gz
+          test -s "$image" || { echo "missing or empty $image" >&2; exit 1; }
+          # This tree is stock GKI plus the frontswap patch. KernelSU (the
+          # phone's LKM mode) is a separate kernelsu.ko and must never be
+          # compiled in here, so a release image stays rootless by default.
+          if [ -e common/drivers/kernelsu ]; then
+            echo "error: common/drivers/kernelsu exists in the fetched source" >&2
+            exit 1
+          fi
+          if gzip -dc "$image" \
+              | LC_ALL=C grep -aoEi 'kernelsu|susfs|apatch|ksud|ksu_[a-z_]+' \
+              | sort -u > dist/vanilla-scan.txt; then
+            if [ -s dist/vanilla-scan.txt ]; then
+              echo "error: root implementation markers found in the kernel image:" >&2
+              cat dist/vanilla-scan.txt >&2
+              exit 1
+            fi
+          fi
+          echo 'OK: image contains no KernelSU / SUSFS / APatch markers'
 
       - name: Upload build diagnostics
         if: always()
@@ -297,6 +419,7 @@ jobs:
           test -s "$image" || { echo "missing or empty $image" >&2; exit 1; }
           cp "$image" dist/Image.gz
           cp out/.config dist/km6_stock_control.config
+          cp out/zpool-selection.txt dist/zpool-selection.txt
           (cd dist && sha256sum * > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
