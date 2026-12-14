@@ -1,0 +1,69 @@
+diff --git a/mm/zswap.c b/mm/zswap.c
+index fbb7829..98624bd 100644
+--- a/mm/zswap.c
++++ b/mm/zswap.c
+@@ -123,6 +123,49 @@ static bool zswap_same_filled_pages_enabled = true;
+ module_param_named(same_filled_pages_enabled, zswap_same_filled_pages_enabled,
+ 		   bool, 0644);
+ 
++/*
++ * KM6: write pages back to the swap device when the pool is full (enabled by
++ * default, which is the stock behaviour).  When disabled, a full pool simply
++ * refuses new pages until it drains below accept_threshold_percent, so they go
++ * straight to the swap device instead of the oldest pooled pages being moved
++ * there.  Only the writeback trigger is gated; nothing else changes.
++ */
++static bool zswap_writeback_enabled = true;
++module_param_named(writeback, zswap_writeback_enabled, bool, 0644);
++
++/*
++ * KM6: the statistics that are otherwise only in debugfs, as read-only module
++ * parameters (/sys/module/zswap/parameters/stat_*), so they can be read
++ * without mounting debugfs.  The counters are static to this file, no exported
++ * symbol or shared structure is touched.
++ */
++static int zswap_stat_atomic_get(char *buffer, const struct kernel_param *kp)
++{
++	return sprintf(buffer, "%d", atomic_read((atomic_t *)kp->arg));
++}
++
++static const struct kernel_param_ops zswap_stat_atomic_ops = {
++	.get =		zswap_stat_atomic_get,
++};
++
++module_param_named(stat_pool_bytes, zswap_pool_total_size, ullong, 0444);
++module_param_cb(stat_stored_pages, &zswap_stat_atomic_ops,
++		&zswap_stored_pages, 0444);
++module_param_cb(stat_same_filled_pages, &zswap_stat_atomic_ops,
++		&zswap_same_filled_pages, 0444);
++module_param_named(stat_pool_limit_hit, zswap_pool_limit_hit, ullong, 0444);
++module_param_named(stat_written_back_pages, zswap_written_back_pages,
++		   ullong, 0444);
++module_param_named(stat_reject_reclaim_fail, zswap_reject_reclaim_fail,
++		   ullong, 0444);
++module_param_named(stat_reject_alloc_fail, zswap_reject_alloc_fail,
++		   ullong, 0444);
++module_param_named(stat_reject_kmemcache_fail, zswap_reject_kmemcache_fail,
++		   ullong, 0444);
++module_param_named(stat_reject_compress_poor, zswap_reject_compress_poor,
++		   ullong, 0444);
++module_param_named(stat_duplicate_entry, zswap_duplicate_entry, ullong, 0444);
++
+ /*********************************
+ * data structures
+ **********************************/
+@@ -1030,9 +1073,11 @@ static int zswap_frontswap_store(unsigned type, pgoff_t offset,
+ 
+ 		zswap_pool_limit_hit++;
+ 		zswap_pool_reached_full = true;
+-		pool = zswap_pool_last_get();
+-		if (pool)
+-			queue_work(shrink_wq, &pool->shrink_work);
++		if (zswap_writeback_enabled) {
++			pool = zswap_pool_last_get();
++			if (pool)
++				queue_work(shrink_wq, &pool->shrink_work);
++		}
+ 		ret = -ENOMEM;
+ 		goto reject;
+ 	}

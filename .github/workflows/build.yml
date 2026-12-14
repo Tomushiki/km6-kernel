@@ -363,6 +363,21 @@ jobs:
           fi
           echo 'OK: z3fold is built in but exports nothing (no new ABI surface)'
 
+      - name: Assert the KM6 zswap sysfs/writeback patch is in the image
+        run: |
+          set -euo pipefail
+          image=out/arch/arm64/boot/Image.gz
+          test -s "$image" || { echo "missing or empty $image" >&2; exit 1; }
+          # Decompress to a file first: grep -q on a pipe can end the pipe early
+          # and trip pipefail.
+          gzip -dc "$image" > out/Image.raw
+          for key in zswap.writeback zswap.stat_pool_bytes zswap.stat_stored_pages \
+                     zswap.stat_written_back_pages zswap.stat_pool_limit_hit; do
+            LC_ALL=C grep -aq "$key" out/Image.raw || { echo "missing in image: $key" >&2; exit 1; }
+          done
+          rm -f out/Image.raw
+          echo 'OK: zswap writeback switch and stat_* parameters are in the image'
+
       - name: Assert the image is vanilla (no KernelSU / SUSFS / APatch)
         run: |
           set -euo pipefail
