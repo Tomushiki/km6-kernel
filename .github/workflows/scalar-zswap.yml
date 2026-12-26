@@ -1,0 +1,125 @@
+name: scalar-zswap
+
+# Scalar NeZha 5.10.275 (exact source commit) + KM6 zswap patches.
+# Builds it twice, without and with zswap, then fails if zswap changed the CRC
+# of any symbol the plain Scalar kernel exports.
+
+on:
+  workflow_dispatch:
+
+env:
+  KERNEL_REPO: https://github.com/itelrs4/kernel_common-5.10
+  KERNEL_COMMIT: 1c3011b3ef5945fbb73cec4a2df6878f54286fcc
+  ANYKERNEL_REPO: https://github.com/lifeats666ln/AnyKernel3
+  ANYKERNEL_COMMIT: 194ecc5e32a98180ecfa70b14998f8a228f2259d
+  CLANG_URL: https://github.com/Neutron-Toolchains/clang-build-catalogue/releases/download/06092026/neutron-clang-06092026.tar.zst
+  CLANG_SHA256: 531083928c8e37f6b31e324dbfd0b5a8323f989b1c57ff2c1368b889b5b1bd30
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, zswap]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk, swap, host tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bc bison flex libssl-dev libelf-dev lz4 cpio zip zstd
+
+      - name: Toolchain (same compiler as Scalar)
+        run: |
+          curl -fL --retry 3 -o clang.tar.zst "$CLANG_URL"
+          echo "$CLANG_SHA256  clang.tar.zst" | sha256sum -c -
+          mkdir -p "$HOME/clang"
+          tar --zstd -xf clang.tar.zst -C "$HOME/clang"
+          rm clang.tar.zst
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch exact Scalar source
+        run: |
+          git init -q common
+          git -C common remote add origin "$KERNEL_REPO"
+          git -C common fetch -q --depth 1 origin "$KERNEL_COMMIT"
+          git -C common checkout -q FETCH_HEAD
+          # same clang 21+ fix Scalar's own build script applies
+          sed -i '/CONFIG_CLANG_VERSION) -ge 210000/,/^endif$/c\ccflags-y += $(call cc-disable-warning, uninitialized-const-pointer)' common/arch/arm64/kvm/Makefile
+
+      - name: Apply zswap patches
+        if: matrix.variant == 'zswap'
+        run: |
+          for p in scalar/patches/*.patch; do
+            git -C common apply --check "$PWD/$p"
+            git -C common apply "$PWD/$p"
+          done
+
+      - name: Configure and build
+        run: |
+          mkdir -p out
+          cp scalar/nezha-5.10.275.config out/.config
+          if [ "${{ matrix.variant }}" = zswap ]; then
+            common/scripts/config --file out/.config \
+              --set-str LOCALVERSION -Scalar-NeZha-Perf-zswap \
+              -e FRONTSWAP -e ZSWAP -e CRYPTO_LZO -e ZSWAP_DEFAULT_ON \
+              -e ZSWAP_COMPRESSOR_DEFAULT_LZO -e ZSWAP_ZPOOL_DEFAULT_ZBUD
+          fi
+          M() {
+            make -C common O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang \
+              CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+              KCFLAGS=-D__ANDROID_COMMON_KERNEL__ BRANCH=android12-5.10 KMI_GENERATION=9 \
+              LOCALVERSION= "$@"
+          }
+          M olddefconfig
+          if [ "${{ matrix.variant }}" = zswap ]; then
+            grep -q '^CONFIG_ZSWAP=y' out/.config
+            grep -q '^CONFIG_ZBUD=y' out/.config
+          fi
+          M -j"$(nproc)" Image.gz
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp out/vmlinux.symvers dist/
+          cp out/.config dist/kernel.config
+          cp out/arch/arm64/boot/Image.gz dist/
+          git init -q ak
+          git -C ak remote add origin "$ANYKERNEL_REPO"
+          git -C ak fetch -q --depth 1 origin "$ANYKERNEL_COMMIT"
+          git -C ak checkout -q FETCH_HEAD
+          rm -rf ak/.git ak/README.md ak/banner
+          cp scalar/anykernel/anykernel.sh ak/
+          cp out/arch/arm64/boot/Image.gz ak/
+          (cd ak && zip -qr9 ../dist/KM6-Scalar-NeZha-5.10.275-${{ matrix.variant }}.zip . -x '*placeholder')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.variant }}
+          path: dist/
+
+  abi-check:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+      - name: zswap must not change any existing symbol
+        run: python3 scalar/compare-symvers.py built/control/vmlinux.symvers built/zswap/vmlinux.symvers
+      - name: Compare with stock vendor modules (information only)
+        if: always()
+        run: |
+          for v in control zswap; do
+            echo "=== $v"
+            python3 scripts/check-crcs.py built/$v/vmlinux.symvers || true
+          done

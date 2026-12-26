@@ -1,0 +1,182 @@
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -258,10 +258,6 @@
+ 	struct block_device *bdev;	/* swap device or bdev of swap file */
+ 	struct file *swap_file;		/* seldom referenced */
+ 	unsigned int old_block_size;	/* seldom referenced */
+-#ifdef CONFIG_FRONTSWAP
+-	unsigned long *frontswap_map;	/* frontswap in-use, one bit per page */
+-	atomic_t frontswap_pages;	/* frontswap pages in-use counter */
+-#endif
+ 	spinlock_t lock;		/*
+ 					 * protect map scan related fields like
+ 					 * swap_map, lowest_bit, highest_bit,
+diff --git a/include/linux/frontswap.h b/include/linux/frontswap.h
+--- a/include/linux/frontswap.h
++++ b/include/linux/frontswap.h
+@@ -36,6 +36,15 @@
+ extern int __frontswap_load(struct page *page);
+ extern void __frontswap_invalidate_page(unsigned, pgoff_t);
+ extern void __frontswap_invalidate_area(unsigned);
++/*
++ * KM6: the frontswap bitmap and page counter used to live inside
++ * struct swap_info_struct.  They are per-swap-type state kept in mm/frontswap.c
++ * instead, so that swap_info_struct stays byte-identical to the stock kernel
++ * (its layout is visible to genksyms through
++ * address_space_operations::swap_activate()).
++ */
++extern void __frontswap_map_set(struct swap_info_struct *p, unsigned long *map);
++extern unsigned long *__frontswap_map_get(struct swap_info_struct *p);
+ 
+ #ifdef CONFIG_FRONTSWAP
+ extern struct static_key_false frontswap_enabled_key;
+@@ -53,12 +62,12 @@
+ static inline void frontswap_map_set(struct swap_info_struct *p,
+ 				     unsigned long *map)
+ {
+-	p->frontswap_map = map;
++	__frontswap_map_set(p, map);
+ }
+ 
+ static inline unsigned long *frontswap_map_get(struct swap_info_struct *p)
+ {
+-	return p->frontswap_map;
++	return __frontswap_map_get(p);
+ }
+ #else
+ /* all inline routines become no-ops and all externs are ignored */
+diff --git a/mm/frontswap.c b/mm/frontswap.c
+--- a/mm/frontswap.c
++++ b/mm/frontswap.c
+@@ -29,6 +29,46 @@
+  */
+ static struct frontswap_ops *frontswap_ops __read_mostly;
+ 
++/*
++ * KM6: per-swap-type state that upstream keeps inside struct swap_info_struct
++ * under #ifdef CONFIG_FRONTSWAP.  Keeping it here means enabling zswap does not
++ * alter swap_info_struct, so genksyms CRCs of every symbol that reaches it
++ * (struct inode -> address_space -> address_space_operations::swap_activate)
++ * stay identical to the stock kernel and the stock vendor modules keep loading.
++ *
++ * Slot lifetime matches the old struct fields: swap_info_struct is kvfree()d at
++ * swapoff and kzalloc()ed at swapon, so the fields were zeroed on every swapon;
++ * __frontswap_map_set() with a non-NULL map does the same for this table.
++ */
++static struct {
++	unsigned long *map;
++	atomic_t pages;
++} frontswap_type_state[MAX_SWAPFILES];
++
++static inline unsigned long **frontswap_map_slot(unsigned type)
++{
++	VM_BUG_ON(type >= MAX_SWAPFILES);
++	return &frontswap_type_state[type].map;
++}
++
++static inline atomic_t *frontswap_pages_slot(unsigned type)
++{
++	VM_BUG_ON(type >= MAX_SWAPFILES);
++	return &frontswap_type_state[type].pages;
++}
++
++void __frontswap_map_set(struct swap_info_struct *p, unsigned long *map)
++{
++	*frontswap_map_slot((unsigned)p->type) = map;
++	if (map)
++		atomic_set(frontswap_pages_slot((unsigned)p->type), 0);
++}
++
++unsigned long *__frontswap_map_get(struct swap_info_struct *p)
++{
++	return *frontswap_map_slot((unsigned)p->type);
++}
++
+ #define for_each_frontswap_ops(ops)		\
+ 	for ((ops) = frontswap_ops; (ops); (ops) = (ops)->next)
+ 
+@@ -122,7 +162,7 @@
+ 
+ 	spin_lock(&swap_lock);
+ 	plist_for_each_entry(si, &swap_active_head, list) {
+-		if (!WARN_ON(!si->frontswap_map))
++		if (!WARN_ON(!*frontswap_map_slot((unsigned)si->type)))
+ 			set_bit(si->type, a);
+ 	}
+ 	spin_unlock(&swap_lock);
+@@ -144,7 +184,7 @@
+ 
+ 	spin_lock(&swap_lock);
+ 	plist_for_each_entry(si, &swap_active_head, list) {
+-		if (si->frontswap_map)
++		if (*frontswap_map_slot((unsigned)si->type))
+ 			set_bit(si->type, b);
+ 	}
+ 	spin_unlock(&swap_lock);
+@@ -215,8 +255,8 @@
+ bool __frontswap_test(struct swap_info_struct *sis,
+ 				pgoff_t offset)
+ {
+-	if (sis->frontswap_map)
+-		return test_bit(offset, sis->frontswap_map);
++	if (*frontswap_map_slot((unsigned)sis->type))
++		return test_bit(offset, *frontswap_map_slot((unsigned)sis->type));
+ 	return false;
+ }
+ EXPORT_SYMBOL(__frontswap_test);
+@@ -224,15 +264,15 @@
+ static inline void __frontswap_set(struct swap_info_struct *sis,
+ 				   pgoff_t offset)
+ {
+-	set_bit(offset, sis->frontswap_map);
+-	atomic_inc(&sis->frontswap_pages);
++	set_bit(offset, *frontswap_map_slot((unsigned)sis->type));
++	atomic_inc(frontswap_pages_slot((unsigned)sis->type));
+ }
+ 
+ static inline void __frontswap_clear(struct swap_info_struct *sis,
+ 				     pgoff_t offset)
+ {
+-	clear_bit(offset, sis->frontswap_map);
+-	atomic_dec(&sis->frontswap_pages);
++	clear_bit(offset, *frontswap_map_slot((unsigned)sis->type));
++	atomic_dec(frontswap_pages_slot((unsigned)sis->type));
+ }
+ 
+ /*
+@@ -358,13 +398,13 @@
+ 	VM_BUG_ON(!frontswap_ops);
+ 	VM_BUG_ON(sis == NULL);
+ 
+-	if (sis->frontswap_map == NULL)
++	if (*frontswap_map_slot((unsigned)sis->type) == NULL)
+ 		return;
+ 
+ 	for_each_frontswap_ops(ops)
+ 		ops->invalidate_area(type);
+-	atomic_set(&sis->frontswap_pages, 0);
+-	bitmap_zero(sis->frontswap_map, sis->max);
++	atomic_set(frontswap_pages_slot((unsigned)sis->type), 0);
++	bitmap_zero(*frontswap_map_slot((unsigned)sis->type), sis->max);
+ }
+ EXPORT_SYMBOL(__frontswap_invalidate_area);
+ 
+@@ -375,7 +415,7 @@
+ 
+ 	assert_spin_locked(&swap_lock);
+ 	plist_for_each_entry(si, &swap_active_head, list)
+-		totalpages += atomic_read(&si->frontswap_pages);
++		totalpages += atomic_read(frontswap_pages_slot((unsigned)si->type));
+ 	return totalpages;
+ }
+ 
+@@ -390,7 +430,7 @@
+ 
+ 	assert_spin_locked(&swap_lock);
+ 	plist_for_each_entry(si, &swap_active_head, list) {
+-		si_frontswap_pages = atomic_read(&si->frontswap_pages);
++		si_frontswap_pages = atomic_read(frontswap_pages_slot((unsigned)si->type));
+ 		if (total_pages_to_unuse < si_frontswap_pages) {
+ 			pages = pages_to_unuse = total_pages_to_unuse;
+ 		} else {
