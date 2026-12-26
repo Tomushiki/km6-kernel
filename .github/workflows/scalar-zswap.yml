@@ -71,7 +71,7 @@ jobs:
             common/scripts/config --file out/.config \
               --set-str LOCALVERSION -Scalar-NeZha-Perf-zswap \
               -e FRONTSWAP -e ZSWAP -e CRYPTO_LZO -e ZSWAP_DEFAULT_ON \
-              -e ZSWAP_COMPRESSOR_DEFAULT_LZO -e ZSWAP_ZPOOL_DEFAULT_ZBUD
+              -e ZSWAP_COMPRESSOR_DEFAULT_LZO -e ZBUD -e Z3FOLD -e ZSWAP_ZPOOL_DEFAULT_Z3FOLD
           fi
           M() {
             make -C common O="$PWD/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang \
@@ -83,6 +83,8 @@ jobs:
           if [ "${{ matrix.variant }}" = zswap ]; then
             grep -q '^CONFIG_ZSWAP=y' out/.config
             grep -q '^CONFIG_ZBUD=y' out/.config
+            grep -q '^CONFIG_Z3FOLD=y' out/.config
+            grep -q '^CONFIG_ZSWAP_ZPOOL_DEFAULT="z3fold"' out/.config
           fi
           M -j"$(nproc)" Image.gz
 
