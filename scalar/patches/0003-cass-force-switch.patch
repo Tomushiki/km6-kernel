@@ -1,0 +1,42 @@
+diff --git a/kernel/sched/cass.c b/kernel/sched/cass.c
+index 19bdd2689c96..5c2b4a8114ef 100644
+--- a/kernel/sched/cass.c
++++ b/kernel/sched/cass.c
+@@ -325,12 +325,35 @@ static int cass_select_task_rq(struct task_struct *p, int prev_cpu,
+ 	return cass_best_cpu(p, prev_cpu, sync, rt);
+ }
+ 
++/*
++ * KM6: /sys/module/kernel/parameters/cass_force=1 makes CASS place CFS tasks
++ * even when vendor modules registered their own placement hooks. Off by
++ * default, which is the unmodified behaviour.
++ */
++static bool cass_force __read_mostly;
++core_param(cass_force, cass_force, bool, 0644);
++
++/* Read-only: are vendor placement hooks registered (CASS bypassed)? */
++static int cass_hooks_get(char *buffer, const struct kernel_param *kp)
++{
++	return sprintf(buffer, "%c",
++		       trace_android_rvh_select_task_rq_fair_enabled() ||
++		       trace_android_rvh_find_energy_efficient_cpu_enabled() ?
++		       'Y' : 'N');
++}
++
++static const struct kernel_param_ops cass_hooks_ops = {
++	.get = cass_hooks_get,
++};
++core_param_cb(cass_vendor_hooks, &cass_hooks_ops, NULL, 0444);
++
+ static int cass_select_task_rq_fair(struct task_struct *p, int prev_cpu,
+ 				    int sd_flag, int wake_flags)
+ {
+ 	/* Vendor placement hooks live in the original path, so use it */
+-	if (trace_android_rvh_select_task_rq_fair_enabled() ||
+-	    trace_android_rvh_find_energy_efficient_cpu_enabled())
++	if (!READ_ONCE(cass_force) &&
++	    (trace_android_rvh_select_task_rq_fair_enabled() ||
++	     trace_android_rvh_find_energy_efficient_cpu_enabled()))
+ 		return select_task_rq_fair(p, prev_cpu, sd_flag, wake_flags);
+ 
+ 	return cass_select_task_rq(p, prev_cpu, sd_flag, wake_flags, false);
